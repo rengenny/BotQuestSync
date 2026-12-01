@@ -1,4 +1,3 @@
-<img width="960" height="674" alt="image" src="https://github.com/user-attachments/assets/5c37aa31-ae9a-4c5b-8351-6f23385bd124" /># BotQuestSync — Group Quest Synchronization for Playerbots
 
 I’d like to share a lightweight addon that I—or, to be more honest, Gemini and I—created specifically for **WoW Forever** and **AnoCore** to make questing with playerbots much smoother and cleaner. It integrates directly into the default Blizzard Objective Tracker and GameTooltip without cluttering your chat.
 
