@@ -1,0 +1,10 @@
+## Interface: 16001, 16000, 15000, 11506, 11505
+## Title: BotQuestSync
+## Notes: Group quest synchronization for playerbots / Синхронизация заданий группы ботов
+## Author: rengenny
+## Version: 1.0
+## SavedVariables: BotQuestSyncDB
+
+Locales.lua
+BotQuestSync_DB.lua
+BotQuestSync.lua
