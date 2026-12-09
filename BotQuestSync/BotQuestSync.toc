@@ -2,7 +2,7 @@
 ## Title: BotQuestSync
 ## Notes: Group quest synchronization for playerbots / Синхронизация заданий группы ботов
 ## Author: rengenny
-## Version: 1.0
+## Version: 1.1
 ## SavedVariables: BotQuestSyncDB
 
 Locales.lua

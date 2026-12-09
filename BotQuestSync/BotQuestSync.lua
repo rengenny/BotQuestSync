@@ -9,10 +9,9 @@ local RuQuestIDToEnTitle = {}
 local QuestIDToLocalTitle = {}
 
 local ExpectOutWhisper = {}
+local AutoOutWhisperUntil = {}
 local ExpectInReply = {}
 local ExpectFullScanFrom = {}
-local SuppressOutgoingUntil = 0
-local SuppressAllBotWhispersUntil = 0
 local SuppressShareMsgUntil = 0
 
 local DefaultSettings = {
@@ -47,12 +46,23 @@ local function AddEnToIDMapping(enLower, qID)
     RuQuestIDToEnTitle[qID] = enLower
 end
 
+local CurrentClientLocale = GetLocale() or "enUS"
+
+local function SaveLocaleTitle(questID, title)
+    if not questID or questID == 99999 or not title or title == "" then return end
+    QuestIDToLocalTitle[questID] = title
+    if BotQuestSyncDB then
+        BotQuestSyncDB.idToLocale = BotQuestSyncDB.idToLocale or {}
+        BotQuestSyncDB.idToLocale[CurrentClientLocale] = BotQuestSyncDB.idToLocale[CurrentClientLocale] or {}
+        BotQuestSyncDB.idToLocale[CurrentClientLocale][questID] = title
+    end
+end
+
 local DictInitialized = false
 local function EnsureQuestDictionary()
     if DictInitialized then return end
     DictInitialized = true
 
-    -- 1. Загружаем прямую таблицу [ID] = 'English Title' из новой базы
     if type(BotQuestSync_IDToEn) == "table" then
         for qID, enTitle in pairs(BotQuestSync_IDToEn) do
             if type(qID) == "number" and type(enTitle) == "string" then
@@ -62,7 +72,6 @@ local function EnsureQuestDictionary()
         end
     end
 
-    -- 2. Загружаем таблицу массивов ['english title'] = { id1, id2, ... }
     if type(BotQuestSync_EnToID) == "table" then
         for enLower, idList in pairs(BotQuestSync_EnToID) do
             if type(enLower) == "string" then
@@ -80,14 +89,38 @@ local function EnsureQuestDictionary()
         end
     end
 
-    -- 3. Подмешиваем самообучаемый кэш аккаунта BotQuestSyncDB
-    if BotQuestSyncDB and type(BotQuestSyncDB.idToEn) == "table" then
-        for qID, enLower in pairs(BotQuestSyncDB.idToEn) do
-            if type(qID) == "number" and type(enLower) == "string" then
-                AddEnToIDMapping(enLower:lower(), qID)
+    if BotQuestSyncDB then
+        if type(BotQuestSyncDB.idToEn) == "table" then
+            for qID, enLower in pairs(BotQuestSyncDB.idToEn) do
+                if type(qID) == "number" and type(enLower) == "string" then
+                    AddEnToIDMapping(enLower:lower(), qID)
+                end
+            end
+        end
+        if type(BotQuestSyncDB.idToLocale) == "table" and type(BotQuestSyncDB.idToLocale[CurrentClientLocale]) == "table" then
+            for qID, locTitle in pairs(BotQuestSyncDB.idToLocale[CurrentClientLocale]) do
+                if type(qID) == "number" and type(locTitle) == "string" and locTitle ~= "" then
+                    QuestIDToLocalTitle[qID] = locTitle
+                end
             end
         end
     end
+end
+
+local PendingQuestDataLoads = {}
+local HiddenLoaderTooltip = CreateFrame("GameTooltip", "BotQuestSyncHiddenLoaderTooltip", UIParent, "GameTooltipTemplate")
+HiddenLoaderTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+
+local function RequestQuestLocalizationFromServer(questID)
+    if not questID or questID == 99999 or PendingQuestDataLoads[questID] then return end
+    PendingQuestDataLoads[questID] = true
+
+    if C_QuestLog and C_QuestLog.RequestLoadQuestByID then
+        C_QuestLog.RequestLoadQuestByID(questID)
+    end
+    HiddenLoaderTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+    HiddenLoaderTooltip:SetHyperlink("quest:" .. questID .. ":0")
+    HiddenLoaderTooltip:Hide()
 end
 
 local function GetLocalTitleByQuestID(questID, fallbackEn)
@@ -97,10 +130,12 @@ local function GetLocalTitleByQuestID(questID, fallbackEn)
     if C_QuestLog and C_QuestLog.GetTitleForQuestID then
         local title = C_QuestLog.GetTitleForQuestID(questID)
         if title and title ~= "" then
-            QuestIDToLocalTitle[questID] = title
+            SaveLocaleTitle(questID, title)
             return title
         end
     end
+
+    RequestQuestLocalizationFromServer(questID)
     return fallbackEn
 end
 
@@ -169,6 +204,9 @@ local function GetMyQuestList()
         for i = 1, C_QuestLog.GetNumQuestLogEntries() do
             local info = C_QuestLog.GetInfo(i)
             if info and not info.isHeader and info.questID and info.questID > 0 then
+                if info.title and info.title ~= "" then
+                    SaveLocaleTitle(info.questID, info.title)
+                end
                 table.insert(list, {
                     index = i,
                     title = info.title,
@@ -181,6 +219,9 @@ local function GetMyQuestList()
         for i = 1, GetNumQuestLogEntries() do
             local title, _, _, isHeader, _, isComplete, _, questID = GetQuestLogTitle(i)
             if not isHeader and questID and questID > 0 then
+                if title and title ~= "" then
+                    SaveLocaleTitle(questID, title)
+                end
                 table.insert(list, {
                     index = i,
                     title = title,
@@ -210,12 +251,7 @@ end
 
 
 
-
-
-
-
-
-
+---------------------------------------БЛОК-2---------------------------------------
 
 
 
@@ -250,18 +286,33 @@ local function ParseProgressNumbers(rawText)
     local text = rawText:match("^%s*(.-)%s*$")
     local hasDoneWord = IsDoneKeyword(text)
 
-    local cur, req = text:match("(%d+)%s*/%s*(%d+)")
-    if cur and req then
+    local steps = {}
+    for cur, req in text:gmatch("(%d+)%s*/%s*(%d+)") do
         local cNum, rNum = tonumber(cur), tonumber(req)
-        local lineDone = hasDoneWord or (cNum >= rNum and rNum > 0)
-        return text, lineDone, hasDoneWord, cur, req
+        local stepDone = hasDoneWord or (cNum >= rNum and rNum > 0)
+        table.insert(steps, {
+            cur = cur,
+            req = req,
+            isDone = stepDone
+        })
+    end
+
+    if #steps > 0 then
+        local allDone = true
+        for _, st in ipairs(steps) do
+            if not st.isDone then
+                allDone = false
+                break
+            end
+        end
+        return text, allDone, (hasDoneWord or allDone), steps[1].cur, steps[1].req, steps
     end
 
     if hasDoneWord then
-        return L.FALLBACK_TURN_IN or "Ready for turn-in", true, true, nil, nil
+        return L.FALLBACK_TURN_IN or "Ready for turn-in", true, true, nil, nil, nil
     end
 
-    return text, false, false, nil, nil
+    return text, false, false, nil, nil, nil
 end
 
 local function QuerySingleQuestFast(questID, questLink)
@@ -279,17 +330,14 @@ local function QuerySingleQuestFast(questID, questLink)
     ActiveBatchUntil = now + 1.2
 
     local cmd = "q " .. questLink
-    SuppressOutgoingUntil = now + (#bots * 0.15) + 4.0
-    SuppressAllBotWhispersUntil = math.max(SuppressAllBotWhispersUntil, now + 6.0)
 
     for idx, b in ipairs(bots) do
-        ExpectInReply[b.short] = { questID = questID, expire = now + 10 }
+        ExpectInReply[b.short] = { questID = questID, expire = now + 8 }
         C_Timer.After((idx - 1) * 0.15, function()
             if not IsInGroup() or ActiveBatchQuestID ~= questID then return end
             ExpectOutWhisper[cmd] = (ExpectOutWhisper[cmd] or 0) + 1
-            ExpectInReply[b.short] = { questID = questID, expire = GetTime() + 10 }
-            SuppressOutgoingUntil = GetTime() + 4.0
-            SuppressAllBotWhispersUntil = math.max(SuppressAllBotWhispersUntil, GetTime() + 6.0)
+            AutoOutWhisperUntil[b.short] = GetTime() + 1.5
+            ExpectInReply[b.short] = { questID = questID, expire = GetTime() + 8 }
             SendChatMessage(cmd, "WHISPER", nil, b.full)
         end)
     end
@@ -304,18 +352,16 @@ local function RequestAllBotQuests()
     wipe(BotFullQuestLists)
     for _, b in ipairs(bots) do
         BotFullQuestLists[b.short] = {}
-        ExpectFullScanFrom[b.short] = now + 20
+        ExpectFullScanFrom[b.short] = now + 12
     end
 
-    SuppressAllBotWhispersUntil = now + 18
-
     for idx, b in ipairs(bots) do
-        C_Timer.After((idx - 1) * 0.5, function()
+        C_Timer.After((idx - 1) * 0.35, function()
             if not IsInGroup() then return end
             ExpectOutWhisper["quests"] = (ExpectOutWhisper["quests"] or 0) + 1
-            SuppressOutgoingUntil = GetTime() + 4.0
-            SuppressAllBotWhispersUntil = math.max(SuppressAllBotWhispersUntil, GetTime() + 16)
-            SendChatMessage("quests", "WHISPER", nil, b.short)
+            AutoOutWhisperUntil[b.short] = GetTime() + 1.5
+            ExpectFullScanFrom[b.short] = GetTime() + 12
+            SendChatMessage("quests", "WHISPER", nil, b.full)
         end)
     end
 end
@@ -369,7 +415,6 @@ local function TryAutoShareQuest(questID, logIndex)
     end
 end
 
--- Подбирает лучший questID из списка кандидатов: сначала проверяет журнал игрока, иначе берёт первый валидный
 local function ResolveBestQuestID(enLower, myQuestsByID)
     local idList = EnTitleToQuestIDs[enLower]
     if not idList or #idList == 0 then return nil end
@@ -378,6 +423,16 @@ local function ResolveBestQuestID(enLower, myQuestsByID)
         if myQuestsByID[candidateID] then
             return candidateID
         end
+    end
+
+    for _, candidateID in ipairs(idList) do
+        if QuestIDToLocalTitle[candidateID] then
+            return candidateID
+        end
+    end
+
+    for _, candidateID in ipairs(idList) do
+        RequestQuestLocalizationFromServer(candidateID)
     end
     return idList[1]
 end
@@ -451,7 +506,6 @@ local function RebuildMismatches()
         end
     end
 
-    -- Добавляем ВСЕ известные квесты активного игрока (включая все варианты ID для "Оковы" и т.д.)
     for qID, myQ in pairs(myQuestsByID) do
         if not matchedPlayerIDs[qID] then
             local uniqueKey = "id:" .. qID
@@ -484,17 +538,7 @@ local function RebuildMismatches()
 end
 
 
-
-
-
-
-
-
-
-
-
-
-
+---------------------------------------БЛОК-3---------------------------------------
 
 
 local ALSO_PREFIXES = { "также", "also", "auch", "również", "aussi", "también", "tambien", "anche" }
@@ -529,6 +573,16 @@ end
 
 local HideBotReplyUntil = {}
 
+local function IsInventoryOrForeignMessage(rawMsg, plainMsg)
+    if rawMsg:find("|Hitem:") or rawMsg:find("|Hspell:") or rawMsg:find("|Htalent:") or rawMsg:find("|Henchant:") then
+        return true
+    end
+    if plainMsg:match(":%s*%d+%s*%([^:%)]+:%s*%d+,%s*%d+[gsc]") or plainMsg:find("%]x%d+") then
+        return true
+    end
+    return false
+end
+
 local DataCollectorFrame = CreateFrame("Frame")
 DataCollectorFrame:RegisterEvent("CHAT_MSG_WHISPER")
 DataCollectorFrame:SetScript("OnEvent", function(_, _, msg, sender)
@@ -537,15 +591,29 @@ DataCollectorFrame:SetScript("OnEvent", function(_, _, msg, sender)
     if cleanSender == "" or cleanSender == myShort then return end
 
     local plain = StripColors(msg)
+    if IsInventoryOrForeignMessage(msg, plain) then return end
+
     local targets = ExtractTargetBots(cleanSender, plain)
     local body = StripAlsoSuffix(plain)
+    local now = GetTime()
 
-    -- 1. Одиночный ответ на "q [Квест]"
     local enTitle, progText = body:match("^%[([^%]]+)%]:%s*(.+)$")
     if enTitle and progText then
         local exp = ExpectInReply[cleanSender]
+        local activeExp = (exp and now <= exp.expire) and exp or nil
+        if not activeExp then
+            for _, botName in ipairs(targets) do
+                local tExp = ExpectInReply[botName]
+                if tExp and now <= tExp.expire then
+                    activeExp = tExp
+                    break
+                end
+            end
+        end
+        if not activeExp then return end
+
         local key = enTitle:lower()
-        local qID = (exp and exp.questID) or (EnTitleToQuestIDs[key] and EnTitleToQuestIDs[key][1])
+        local qID = activeExp.questID or (EnTitleToQuestIDs[key] and EnTitleToQuestIDs[key][1])
 
         if qID then
             AddEnToIDMapping(key, qID)
@@ -553,7 +621,8 @@ DataCollectorFrame:SetScript("OnEvent", function(_, _, msg, sender)
                 BotQuestSyncDB.idToEn = BotQuestSyncDB.idToEn or {}
                 BotQuestSyncDB.idToEn[qID] = key
             end
-            local formattedText, isDone, isQuestDone, cur, req = ParseProgressNumbers(progText)
+
+            local formattedText, isDone, isQuestDone, cur, req, steps = ParseProgressNumbers(progText)
             QuestProgressCache[qID] = QuestProgressCache[qID] or {}
             for _, botName in ipairs(targets) do
                 QuestProgressCache[qID][botName] = {
@@ -562,20 +631,21 @@ DataCollectorFrame:SetScript("OnEvent", function(_, _, msg, sender)
                     isQuestDone = isQuestDone,
                     cur = cur,
                     req = req,
+                    steps = steps,
                     missing = false
                 }
                 ExpectInReply[botName] = nil
-                HideBotReplyUntil[botName] = GetTime() + 1.5
+                HideBotReplyUntil[botName] = now + 1.0
             end
-            HideBotReplyUntil[cleanSender] = GetTime() + 1.5
+
+            HideBotReplyUntil[cleanSender] = now + 1.0
             RebuildMismatches()
         end
         return
     end
 
-    -- 2. Ответ об отсутствии задания на любом языке
     local exp = ExpectInReply[cleanSender]
-    if exp and GetTime() <= exp.expire and not body:find("%[") then
+    if exp and now <= exp.expire and not body:find("%[") then
         local qID = exp.questID
         QuestProgressCache[qID] = QuestProgressCache[qID] or {}
         for _, botName in ipairs(targets) do
@@ -586,9 +656,9 @@ DataCollectorFrame:SetScript("OnEvent", function(_, _, msg, sender)
                 missing = true
             }
             ExpectInReply[botName] = nil
-            HideBotReplyUntil[botName] = GetTime() + 1.5
+            HideBotReplyUntil[botName] = now + 1.0
         end
-        HideBotReplyUntil[cleanSender] = GetTime() + 1.5
+        HideBotReplyUntil[cleanSender] = now + 1.0
     end
 end)
 
@@ -597,15 +667,14 @@ local function WhisperInFilter(self, event, msg, sender)
     local myShort = CleanName(UnitName("player"))
     if cleanSender == "" or cleanSender == myShort then return false end
 
-    -- Никогда не блокируем ответы на макросы с предметами, заклинаниями и талантами
-    if msg:find("|Hitem:") or msg:find("|Hspell:") or msg:find("|Htalent:") or msg:find("|Henchant:") then
+    local plain = StripColors(msg)
+
+    if IsInventoryOrForeignMessage(msg, plain) then
         return false
     end
 
     local now = GetTime()
-    local plain = StripColors(msg)
 
-    -- 1. Фильтруем ответы на полное сканирование ("quests")
     local fullExp = ExpectFullScanFrom[cleanSender]
     if fullExp and now <= fullExp then
         if plain:find("%[[^%]]+%]") and not plain:match("^%[[^%]]+%]:") then
@@ -613,7 +682,6 @@ local function WhisperInFilter(self, event, msg, sender)
         end
     end
 
-    -- 2. Фильтруем ответы на одиночный запрос ("q [Quest]"), включая 1.5 сек после разбора
     local exp = ExpectInReply[cleanSender]
     local hideUntil = HideBotReplyUntil[cleanSender]
     if (exp and now <= exp.expire) or (hideUntil and now <= hideUntil) then
@@ -625,14 +693,21 @@ local function WhisperInFilter(self, event, msg, sender)
     return false
 end
 
-local function WhisperOutFilter(self, event, msg)
-    if GetTime() <= SuppressOutgoingUntil and (msg == "quests" or msg:match("^q |c%x+|Hquest:")) then
-        return true
-    end
+local function WhisperOutFilter(self, event, msg, target)
+    local shortTarget = CleanName(target)
+    local now = GetTime()
+
     if ExpectOutWhisper[msg] and ExpectOutWhisper[msg] > 0 then
         ExpectOutWhisper[msg] = ExpectOutWhisper[msg] - 1
         return true
     end
+
+    if shortTarget ~= "" and AutoOutWhisperUntil[shortTarget] and now <= AutoOutWhisperUntil[shortTarget] then
+        if msg == "quests" or msg:find("|Hquest:", 1, true) then
+            return true
+        end
+    end
+
     return false
 end
 
@@ -668,9 +743,85 @@ end
 ChatFrame_AddMessageEventFilter("CHAT_MSG_WHISPER", WhisperInFilter)
 ChatFrame_AddMessageEventFilter("CHAT_MSG_WHISPER_INFORM", WhisperOutFilter)
 ChatFrame_AddMessageEventFilter("CHAT_MSG_SYSTEM", SystemSpamFilter)
-local function GetAuthenticPlayerObjective(tooltip, myShortName, botLookup)
+
+local function FindLineSpriteTag(tooltip, lineObj, rawText)
+    local embedded = rawText:match("(|A:[^|]+|a)") or rawText:match("(|T[^|]+|t)")
+    if embedded then
+        return embedded .. " "
+    end
+
+    local tName = tooltip:GetName()
+    local foundTex = nil
+    for idx = 1, 30 do
+        local tex = _G[tName .. "Texture" .. idx]
+        if tex and tex:IsShown() then
+            local _, relTo = tex:GetPoint(1)
+            if relTo == lineObj then
+                foundTex = tex
+                break
+            end
+        end
+    end
+    if not foundTex then
+        for _, region in ipairs({ tooltip:GetRegions() }) do
+            if region:GetObjectType() == "Texture" and region:IsShown() then
+                local _, relTo = region:GetPoint(1)
+                if relTo == lineObj then
+                    foundTex = region
+                    break
+                end
+            end
+        end
+    end
+
+    if foundTex then
+        local w, h = foundTex:GetSize()
+        w = (w and w > 4) and math.floor(w + 0.5) or 15
+        h = (h and h > 4) and math.floor(h + 0.5) or 15
+
+        local atlas = foundTex.GetAtlas and foundTex:GetAtlas()
+        if atlas and atlas ~= "" then
+            return string.format("|A:%s:%d:%d:0:0|a ", atlas, w, h)
+        end
+        local texPath = foundTex:GetTexture()
+        if texPath then
+            local ulx, uly, _, _, _, _, lrx, lry = foundTex:GetTexCoord()
+            if ulx and lrx and (ulx ~= 0 or uly ~= 0 or lrx ~= 1 or lry ~= 1) then
+                return string.format("|T%s:%d:%d:0:0:256:256:%d:%d:%d:%d|t ",
+                    tostring(texPath), w, h,
+                    math.floor(ulx * 256 + 0.5),
+                    math.floor(lrx * 256 + 0.5),
+                    math.floor(uly * 256 + 0.5),
+                    math.floor(lry * 256 + 0.5)
+                )
+            end
+            return string.format("|T%s:%d:%d:0:0|t ", tostring(texPath), w, h)
+        end
+    end
+
+    return nil
+end
+
+local function RGBToHex(r, g, b)
+    if not r or not g or not b then return "ff808080" end
+    return string.format("ff%02x%02x%02x",
+        math.floor(math.max(0, math.min(1, r)) * 255 + 0.5),
+        math.floor(math.max(0, math.min(1, g)) * 255 + 0.5),
+        math.floor(math.max(0, math.min(1, b)) * 255 + 0.5)
+    )
+end
+
+local function GetAuthenticPlayerObjectives(tooltip, myShortName, botLookup)
     local numLines = tooltip:NumLines()
     local inMyBlock = false
+    local objectives = {}
+    local checkTag = nil
+    local dotTag = nil
+    local doneHex = "ff808080"
+    local progHex = "ffffffff"
+
+    local turnInPat = QUEST_WATCH_QUEST_READY or L.FALLBACK_TURN_IN or "Ready for turn-in"
+
     for i = 2, numLines do
         local lineObj = _G[tooltip:GetName() .. "TextLeft" .. i]
         local rawText = lineObj and lineObj:GetText()
@@ -682,16 +833,57 @@ local function GetAuthenticPlayerObjective(tooltip, myShortName, botLookup)
                 inMyBlock = false
             elseif inMyBlock then
                 local r, g, b = lineObj:GetTextColor()
-                return rawText, r, g, b
+                local embeddedHex = rawText:match("|c(%x%x%x%x%x%x%x%x)")
+                local hexColor = embeddedHex or RGBToHex(r, g, b)
+
+                local spriteTag = FindLineSpriteTag(tooltip, lineObj, rawText)
+                if spriteTag and spriteTag:match("^%s*$") then
+                    spriteTag = nil
+                end
+                local cleanText = StripColors(rawText:gsub("|A:[^|]+|a", ""):gsub("|T[^|]+|t", "")):match("^%s*(.-)%s*$")
+
+                local pCur, pReq = cleanText:match("(%d+)%s*/%s*(%d+)")
+                local isTurnInLine = (turnInPat and cleanText:find(turnInPat, 1, true))
+                    or cleanText:find("Можно сдать", 1, true)
+                    or IsDoneKeyword(cleanText)
+                local isLineDone = (isTurnInLine ~= nil and isTurnInLine ~= false)
+                    or (pCur and pReq and tonumber(pCur) >= tonumber(pReq) and tonumber(pReq) > 0)
+                    or (r and r < 0.65 and g and g < 0.65 and b and b < 0.65)
+
+                if isLineDone then
+                    doneHex = hexColor
+                    if spriteTag and not checkTag then
+                        checkTag = spriteTag
+                    end
+                else
+                    progHex = hexColor
+                    if spriteTag and not dotTag then
+                        dotTag = spriteTag
+                    end
+                end
+
+                table.insert(objectives, {
+                    raw = rawText,
+                    clean = cleanText,
+                    spriteTag = spriteTag,
+                    isDone = isLineDone,
+                    isTurnIn = (isTurnInLine ~= nil and isTurnInLine ~= false),
+                    hexColor = hexColor,
+                    r = r, g = g, b = b
+                })
             end
         end
     end
-    return nil, nil, nil, nil
+
+    checkTag = checkTag or "|A:Tracker-Check:16:16:0:0|a "
+    dotTag = dotTag or "|A:QuestObjective-Incomplete:16:16:0:0|a "
+
+    return objectives, checkTag, dotTag, doneHex, progHex
 end
 
 local function GetLineMarkerTexture(tooltip, lineObj)
     local tName = tooltip:GetName()
-    for idx = 1, 20 do
+    for idx = 1, 30 do
         local tex = _G[tName .. "Texture" .. idx]
         if tex and tex:IsShown() then
             local _, relTo = tex:GetPoint(1)
@@ -707,11 +899,101 @@ local function GetLineMarkerTexture(tooltip, lineObj)
     return nil
 end
 
+local function FormatObjectiveLineForBot(playerObj, stepData, forceDone, fallbackText, checkTag, dotTag, doneHex, progHex)
+    local donePrefix = checkTag or "|A:Tracker-Check:16:16:0:0|a "
+    local progPrefix = dotTag or "|A:QuestObjective-Incomplete:16:16:0:0|a "
+    local dCol = doneHex or "ff808080"
+    local pCol = progHex or "ffffffff"
+
+    if playerObj then
+        if playerObj.isTurnIn then
+            if forceDone or (stepData and stepData.isDone) then
+                return donePrefix .. "|c" .. playerObj.hexColor .. playerObj.clean .. "|r"
+            else
+                return progPrefix .. "|c" .. pCol .. (fallbackText or playerObj.clean) .. "|r"
+            end
+        end
+
+        local pCur, pReq = playerObj.clean:match("(%d+)%s*/%s*(%d+)")
+        if pCur and pReq then
+            local targetCur = (stepData and stepData.cur) or (forceDone and pReq) or "0"
+            local targetReq = (stepData and stepData.req) or pReq
+            local done = forceDone or (stepData and stepData.isDone) or (tonumber(targetCur) >= tonumber(targetReq) and tonumber(targetReq) > 0)
+            local lineBody = playerObj.clean:gsub("%d+%s*/%s*(%d+)", targetCur .. "/" .. targetReq, 1)
+            if done then
+                return donePrefix .. "|c" .. dCol .. lineBody .. "|r"
+            else
+                return progPrefix .. "|c" .. pCol .. lineBody .. "|r"
+            end
+        elseif forceDone or (stepData and stepData.isDone) then
+            return donePrefix .. "|c" .. dCol .. playerObj.clean .. "|r"
+        else
+            return progPrefix .. "|c" .. pCol .. playerObj.clean .. "|r"
+        end
+    end
+
+    if forceDone then
+        return donePrefix .. "|c" .. dCol .. (CLIENT_TURN_IN or L.FALLBACK_TURN_IN or "Ready for turn-in") .. "|r"
+    end
+    return progPrefix .. "|c" .. pCol .. (fallbackText or "") .. "|r"
+end
+
+
+
+---------------------------------------БЛОК-4---------------------------------------
+
 local HoverStartTime = 0
 local LastHoveredQuestID = nil
 
 local CLIENT_NOT_ON_QUEST = QUEST_TOOLTIP_NOT_ON_QUEST or L.FALLBACK_NOT_ON_QUEST or "Not on quest"
 local CLIENT_TURN_IN = QUEST_WATCH_QUEST_READY or L.FALLBACK_TURN_IN or "Ready for turn-in"
+
+local SavedTooltipPoints = {}
+
+local function RestoreTooltipPoints(tooltip)
+    for lineObj, pt in pairs(SavedTooltipPoints) do
+        lineObj:ClearAllPoints()
+        if pt[1] then
+            lineObj:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5])
+        end
+    end
+    wipe(SavedTooltipPoints)
+end
+
+local function AlignBotObjectiveLines(tooltip)
+    if not tooltip or not tooltip:IsShown() then return end
+    local numLines = tooltip:NumLines()
+    local myShortName = CleanName(UnitName("player"))
+    local botLookup = {}
+    for _, b in ipairs(GetGroupBots()) do botLookup[b.short] = true end
+
+    local currentMember = nil
+    local memberHeaderLine = nil
+
+    for i = 2, numLines do
+        local lineObj = _G[tooltip:GetName() .. "TextLeft" .. i]
+        local text = lineObj and lineObj:GetText()
+        if text and lineObj:IsShown() then
+            local firstWord = CleanName(StripColors(text))
+            if botLookup[firstWord] then
+                currentMember = firstWord
+                memberHeaderLine = lineObj
+            elseif currentMember and memberHeaderLine then
+                local cacheForQuest = LastHoveredQuestID and QuestProgressCache[LastHoveredQuestID]
+                local bData = cacheForQuest and cacheForQuest[currentMember]
+                if bData and not bData.missing then
+                    if not SavedTooltipPoints[lineObj] then
+                        SavedTooltipPoints[lineObj] = { lineObj:GetPoint(1) }
+                    end
+                    lineObj:ClearAllPoints()
+                    lineObj:SetPoint("TOPLEFT", memberHeaderLine, "BOTTOMLEFT", 0, -2)
+                end
+                currentMember = nil
+                memberHeaderLine = nil
+            end
+        end
+    end
+end
 
 local function UpdateTooltipLines(tooltip)
     if not IsInGroup() or not tooltip:IsShown() then return end
@@ -753,8 +1035,7 @@ local function UpdateTooltipLines(tooltip)
     local botLookup = {}
     for _, b in ipairs(GetGroupBots()) do botLookup[b.short] = true end
 
-    local playerTemplate, pR, pG, pB = GetAuthenticPlayerObjective(tooltip, myShortName, botLookup)
-    local cleanLocalObjective = playerTemplate and StripColors(playerTemplate:gsub("|T.-|t", "")):match("^%s*(.-)%s*$")
+    local playerObjectives, checkTag, dotTag, doneHex, progHex = GetAuthenticPlayerObjectives(tooltip, myShortName, botLookup)
     local hideMissing = GetSetting("hideMissingInTooltip")
 
     local currentMember = nil
@@ -772,7 +1053,7 @@ local function UpdateTooltipLines(tooltip)
                 memberHeaderLine = lineObj
             elseif currentMember then
                 local bData = cacheForQuest[currentMember]
-                                                local isPlaceholder = plainText:find(CLIENT_NOT_ON_QUEST, 1, true)
+                local isPlaceholder = plainText:find(CLIENT_NOT_ON_QUEST, 1, true)
                     or plainText:find("Не выполняет задание", 1, true)
                     or plainText:find("Not on quest", 1, true)
                     or (bData and not bData.isDone and (plainText:find(CLIENT_TURN_IN, 1, true) or plainText:find("Можно сдать", 1, true)))
@@ -792,44 +1073,23 @@ local function UpdateTooltipLines(tooltip)
                             changed = true
                         end
                     else
-                        if bData.isDone then
-                            local targetCur = bData.cur
-                            local targetReq = bData.req
-                            -- Если сервер ответил просто "выполнено" без цифр, берём максимум (req) из цели игрока (например, 8 из 4/8 -> 8/8)
-                            if (not targetCur or not targetReq) and cleanLocalObjective then
-                                local _, pReq = cleanLocalObjective:match("(%d+)%s*/%s*(%d+)")
-                                if pReq then
-                                    targetCur = pReq
-                                    targetReq = pReq
-                                end
-                            end
+                        local markerTex = GetLineMarkerTexture(tooltip, lineObj)
+                        if markerTex then markerTex:Hide() end
 
-                            if cleanLocalObjective and targetCur and targetReq and cleanLocalObjective:find("%d+%s*/%s*%d+") then
-                                local displayLine = cleanLocalObjective:gsub("%d+%s*/%s*%d+", targetCur .. "/" .. targetReq, 1)
-                                lineObj:SetText(displayLine)
-                                lineObj:SetTextColor(0.5, 0.5, 0.5)
-                            elseif playerTemplate then
-                                lineObj:SetText(playerTemplate)
-                                if pR and pG and pB then lineObj:SetTextColor(pR, pG, pB) end
-                            else
-                                lineObj:SetText("|cff19ff19" .. (L.FALLBACK_TURN_IN or "Ready for turn-in") .. "|r")
-                            end
-
-                            local markerTex = GetLineMarkerTexture(tooltip, lineObj)
-                            if markerTex then
-                                if markerTex.SetAtlas then markerTex:SetAtlas("Tracker-Check", true) end
-                                if not markerTex:GetAtlas() then
-                                    markerTex:SetTexture("Interface\\QuestFrame\\UI-QuestTracker-Tracker-Check")
-                                end
+                        local builtLines = {}
+                        local numObj = #playerObjectives
+                        if numObj > 0 then
+                            for idx = 1, numObj do
+                                local st = bData.steps and bData.steps[idx]
+                                local lineStr = FormatObjectiveLineForBot(playerObjectives[idx], st, bData.isQuestDone, bData.text, checkTag, dotTag, doneHex, progHex)
+                                table.insert(builtLines, lineStr)
                             end
                         else
-                            local displayLine = bData.text
-                            if cleanLocalObjective and bData.cur and bData.req and cleanLocalObjective:find("%d+%s*/%s*%d+") then
-                                displayLine = cleanLocalObjective:gsub("%d+%s*/%s*%d+", bData.cur .. "/" .. bData.req, 1)
-                            end
-                            lineObj:SetText(displayLine)
-                            lineObj:SetTextColor(0.85, 0.85, 0.85)
+                            table.insert(builtLines, FormatObjectiveLineForBot(nil, nil, bData.isQuestDone, bData.text, checkTag, dotTag, doneHex, progHex))
                         end
+
+                        lineObj:SetText(table.concat(builtLines, "\n"))
+                        lineObj:SetJustifyH("LEFT")
                         changed = true
                     end
                 end
@@ -839,12 +1099,20 @@ local function UpdateTooltipLines(tooltip)
         end
     end
 
-    if changed then tooltip:Show() end
+    if changed then
+        tooltip:Show()
+        C_Timer.After(0, function()
+            AlignBotObjectiveLines(tooltip)
+        end)
+    end
 end
 
 local tooltipTimer = 0
 GameTooltip:HookScript("OnShow", UpdateTooltipLines)
-GameTooltip:HookScript("OnHide", function() LastHoveredQuestID = nil end)
+GameTooltip:HookScript("OnHide", function(self)
+    LastHoveredQuestID = nil
+    RestoreTooltipPoints(self)
+end)
 GameTooltip:HookScript("OnUpdate", function(self, elapsed)
     tooltipTimer = tooltipTimer + elapsed
     if tooltipTimer >= 0.1 then
@@ -854,15 +1122,7 @@ GameTooltip:HookScript("OnUpdate", function(self, elapsed)
 end)
 
 
-
-
-
-
-
-
-
-
-
+---------------------------------------БЛОК-5---------------------------------------
 
 
 local ParentContainer = ObjectiveTrackerFrame.ContentsFrame or ObjectiveTrackerFrame
@@ -944,10 +1204,32 @@ local RefreshBtn = CreateFrame("Button", nil, SyncFrame)
 RefreshBtn:SetSize(16, 16)
 RefreshBtn:SetPoint("RIGHT", CollapseBtn, "LEFT", -6, 0)
 RefreshBtn:SetFrameLevel(HeaderBar:GetFrameLevel() + 5)
+
 local refTex = RefreshBtn:CreateTexture(nil, "ARTWORK")
-refTex:SetAllPoints()
+refTex:SetPoint("TOPLEFT", RefreshBtn, "TOPLEFT", 0, 0)
+refTex:SetPoint("BOTTOMRIGHT", RefreshBtn, "BOTTOMRIGHT", 0, 0)
 refTex:SetTexture("Interface\\Buttons\\UI-RefreshButton")
-RefreshBtn:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+
+RefreshBtn:SetHighlightAtlas("UI-QuestTrackerButton-Yellow-Highlight", "ADD")
+if not RefreshBtn:GetHighlightTexture() or not RefreshBtn:GetHighlightTexture():GetAtlas() then
+    RefreshBtn:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+    local hl = RefreshBtn:GetHighlightTexture()
+    if hl then hl:SetVertexColor(1.0, 0.82, 0.0) end
+end
+
+RefreshBtn:SetScript("OnMouseDown", function(self)
+    if self:IsEnabled() then
+        refTex:ClearAllPoints()
+        refTex:SetPoint("TOPLEFT", self, "TOPLEFT", 1, -1)
+        refTex:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", 1, -1)
+    end
+end)
+
+RefreshBtn:SetScript("OnMouseUp", function(self)
+    refTex:ClearAllPoints()
+    refTex:SetPoint("TOPLEFT", self, "TOPLEFT", 0, 0)
+    refTex:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", 0, 0)
+end)
 
 local StatusText = SyncFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 StatusText:SetPoint("TOPLEFT", SyncFrame, "TOPLEFT", 12, -33)
@@ -979,7 +1261,6 @@ local function PositionInsideObjectiveTracker()
         return
     end
 
-    -- Скрываем блок, если включена настройка "Скрывать блок, когда все задания совпадают"
     if GetSetting("hideMatchedBlock") and not isScanning and #MismatchedList == 0 and CountCollectedBotQuests() > 0 then
         SyncFrame:Hide()
         return
@@ -1119,124 +1400,201 @@ function BotQuestSync_UpdateTrackerUI()
         row:SetPoint("TOPLEFT", SyncFrame, "TOPLEFT", 0, yOffset)
         row.questLink = qInfo.link
         row.questID = qInfo.questID
-row.title:SetText("|cffffd100• [" .. qInfo.displayTitle .. "]|r")
-local coloredNames = {}
-for _, memberName in ipairs(allMembers) do
-local state = qInfo.memberStates and qInfo.memberStates[memberName]
-if state == "done" then
-table.insert(coloredNames, "|cff33ff33" .. memberName .. "|r")
-elseif state == "progress" then
-table.insert(coloredNames, "|cffbfbfbf" .. memberName .. "|r")
-else
-table.insert(coloredNames, "|cffff4444" .. memberName .. "|r")
+        row.title:SetText("|cffffd100• [" .. qInfo.displayTitle .. "]|r")
+
+        local coloredNames = {}
+        for _, memberName in ipairs(allMembers) do
+            local state = qInfo.memberStates and qInfo.memberStates[memberName]
+            if state == "done" then
+                table.insert(coloredNames, "|cff33ff33" .. memberName .. "|r")
+            elseif state == "progress" then
+                table.insert(coloredNames, "|cffbfbfbf" .. memberName .. "|r")
+            else
+                table.insert(coloredNames, "|cffff4444" .. memberName .. "|r")
+            end
+        end
+
+        row.owners:SetText(table.concat(coloredNames, ", "))
+        local rowHeight = row.title:GetStringHeight() + row.owners:GetStringHeight() + 8
+        row:SetHeight(rowHeight)
+        row:Show()
+        yOffset = yOffset - rowHeight
+    end
+
+    if totalItems > displayCount then
+        local hiddenCount = totalItems - displayCount
+        MoreText:ClearAllPoints()
+        MoreText:SetPoint("TOPLEFT", SyncFrame, "TOPLEFT", 12, yOffset)
+        MoreText:SetText(string.format(L.MORE_QUESTS or "...and %d more quests", hiddenCount))
+        MoreText:Show()
+        yOffset = yOffset - (MoreText:GetStringHeight() + 6)
+    end
+
+    SyncFrame:SetHeight(math.abs(yOffset) + 5)
 end
+
+local function VerifyMismatchedQuestStatuses()
+    if not IsInGroup() or #MismatchedList == 0 then return end
+    local bots = GetGroupBots()
+    if #bots == 0 then return end
+
+    local delay = 0.2
+    for _, qInfo in ipairs(MismatchedList) do
+        local qID = qInfo.questID
+        if qID and qID < 99999 and qInfo.link then
+            local needCheck = false
+            for _, b in ipairs(bots) do
+                if qInfo.memberStates[b.short] and not (QuestProgressCache[qID] and QuestProgressCache[qID][b.short]) then
+                    needCheck = true
+                    break
+                end
+            end
+
+            if needCheck then
+                local linkCopy = qInfo.link
+                C_Timer.After(delay, function()
+                    if not IsInGroup() then return end
+                    local cmd = "q " .. linkCopy
+                    local now = GetTime()
+                    for idx, b in ipairs(bots) do
+                        if qInfo.memberStates[b.short] then
+                            ExpectInReply[b.short] = { questID = qID, expire = now + 8 }
+                            C_Timer.After((idx - 1) * 0.15, function()
+                                if not IsInGroup() then return end
+                                ExpectOutWhisper[cmd] = (ExpectOutWhisper[cmd] or 0) + 1
+                                AutoOutWhisperUntil[b.short] = GetTime() + 1.5
+                                ExpectInReply[b.short] = { questID = qID, expire = GetTime() + 8 }
+                                SendChatMessage(cmd, "WHISPER", nil, b.full)
+                            end)
+                        end
+                    end
+                end)
+                delay = delay + (#bots * 0.18) + 0.35
+            end
+        end
+    end
 end
-row.owners:SetText(table.concat(coloredNames, ", "))
-local rowHeight = row.title:GetStringHeight() + row.owners:GetStringHeight() + 8
-row:SetHeight(rowHeight)
-row:Show()
-yOffset = yOffset - rowHeight
-end
-if totalItems > displayCount then
-local hiddenCount = totalItems - displayCount
-MoreText:ClearAllPoints()
-MoreText:SetPoint("TOPLEFT", SyncFrame, "TOPLEFT", 12, yOffset)
-MoreText:SetText(string.format(L.MORE_QUESTS or "...and %d more quests", hiddenCount))
-MoreText:Show()
-yOffset = yOffset - (MoreText:GetStringHeight() + 6)
-end
-SyncFrame:SetHeight(math.abs(yOffset) + 5)
-end
+
 local function TriggerFullGroupScan()
-if isScanning or not IsInGroup() then return end
-isScanning = true
-wipe(LastQueryTime)
-wipe(LastShareTime)
-BotQuestSync_UpdateTrackerUI()
-RequestAllBotQuests()
-C_Timer.After(6.5, function()
-isScanning = false
-RebuildMismatches()
-end)
+    if isScanning or not IsInGroup() then return end
+    isScanning = true
+    wipe(LastQueryTime)
+    wipe(LastShareTime)
+    BotQuestSync_UpdateTrackerUI()
+    RequestAllBotQuests()
+    C_Timer.After(6.5, function()
+        isScanning = false
+        RebuildMismatches()
+        VerifyMismatchedQuestStatuses()
+    end)
 end
+
 RefreshBtn:SetScript("OnClick", TriggerFullGroupScan)
 CollapseBtn:SetScript("OnClick", function()
-isCollapsed = not isCollapsed
-ApplyAuthenticMinimizeSprite(isCollapsed)
-BotQuestSync_UpdateTrackerUI()
+    isCollapsed = not isCollapsed
+    ApplyAuthenticMinimizeSprite(isCollapsed)
+    BotQuestSync_UpdateTrackerUI()
 end)
+
 if ObjectiveTrackerFrame.Update then
-hooksecurefunc(ObjectiveTrackerFrame, "Update", PositionInsideObjectiveTracker)
+    hooksecurefunc(ObjectiveTrackerFrame, "Update", PositionInsideObjectiveTracker)
 end
 if QuestObjectiveTracker and QuestObjectiveTracker.Update then
-hooksecurefunc(QuestObjectiveTracker, "Update", PositionInsideObjectiveTracker)
+    hooksecurefunc(QuestObjectiveTracker, "Update", PositionInsideObjectiveTracker)
 end
 ObjectiveTrackerFrame:HookScript("OnSizeChanged", PositionInsideObjectiveTracker)
+
 local DirectCollector = CreateFrame("Frame")
 DirectCollector:RegisterEvent("ADDON_LOADED")
 DirectCollector:RegisterEvent("CHAT_MSG_WHISPER")
 DirectCollector:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "ADDON_LOADED" and arg1 == "BotQuestSync" then
-        BotQuestSyncDB = BotQuestSyncDB or { idToEn = {}, settings = {} }
+        BotQuestSyncDB = BotQuestSyncDB or { idToEn = {}, idToLocale = {}, settings = {} }
         EnsureQuestDictionary()
         return
     end
-if event ~= "CHAT_MSG_WHISPER" then return end
-local msg, sender = arg1, arg2
-local cleanSender = CleanName(sender)
-local myShort = CleanName(UnitName("player"))
-if cleanSender == "" or cleanSender == myShort then return end
-local plain = StripColors(msg)
-if plain:match("^%[[^%]]+%]:") then return end
-local targets = ExtractTargetBots(cleanSender, plain)
-local body = StripAlsoSuffix(plain)
-local foundAny = false
-for qTitle in body:gmatch("%[([^%]]+)%]") do
-foundAny = true
-local key = qTitle:lower()
-local esc = qTitle:gsub("([%(%)%.%%%+%-%?%[%]%^%$])", "%%%1")
-local suffix = body:match("%[" .. esc .. "%]%s*%(([^%)]+)%)")
-local isDone = IsDoneKeyword(suffix)
-for _, botName in ipairs(targets) do
-BotFullQuestLists[botName] = BotFullQuestLists[botName] or {}
-BotFullQuestLists[botName][key] = {
-title = qTitle,
-status = isDone and "done" or "progress"
-}
-end
-end
-if foundAny then
-RebuildMismatches()
-end
+
+    if event ~= "CHAT_MSG_WHISPER" then return end
+    local msg, sender = arg1, arg2
+    local cleanSender = CleanName(sender)
+    local myShort = CleanName(UnitName("player"))
+    if cleanSender == "" or cleanSender == myShort then return end
+
+    local scanExpire = ExpectFullScanFrom[cleanSender]
+    if not scanExpire or GetTime() > scanExpire then
+        return
+    end
+
+    local plain = StripColors(msg)
+    if IsInventoryOrForeignMessage(msg, plain) then
+        return
+    end
+
+    if plain:match("^%[[^%]]+%]:") then
+        return
+    end
+
+    local targets = ExtractTargetBots(cleanSender, plain)
+    local body = StripAlsoSuffix(plain)
+    local foundAny = false
+
+    for qTitle in body:gmatch("%[([^%]]+)%]") do
+        foundAny = true
+        local key = qTitle:lower()
+        local esc = qTitle:gsub("([%(%)%.%%%+%-%?%[%]%^%$])", "%%%1")
+        local suffix = body:match("%[" .. esc .. "%]%s*%(([^%)]+)%)")
+        local isDone = IsDoneKeyword(suffix)
+        for _, botName in ipairs(targets) do
+            BotFullQuestLists[botName] = BotFullQuestLists[botName] or {}
+            BotFullQuestLists[botName][key] = {
+                title = qTitle,
+                status = isDone and "done" or "progress"
+            }
+        end
+    end
+
+    if foundAny then
+        RebuildMismatches()
+    end
 end)
--- Панель настроек аддона в меню модификаций WoW
+
+
+---------------------------------------БЛОК-6---------------------------------------
+
+
 local OptionsPanel = CreateFrame("Frame", "BotQuestSyncOptionsPanel", UIParent)
 OptionsPanel.name = "BotQuestSync"
+
 local OptTitle = OptionsPanel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
 OptTitle:SetPoint("TOPLEFT", 16, -16)
 OptTitle:SetText(L.OPT_TITLE or "BotQuestSync")
+
 local OptSub = OptionsPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 OptSub:SetPoint("TOPLEFT", OptTitle, "BOTTOMLEFT", 0, -8)
 OptSub:SetText(L.OPT_SUBTITLE or "")
+
 local function CreateCheckbox(name, label, key, yOffset, onToggle)
-local cb = CreateFrame("CheckButton", name, OptionsPanel, "InterfaceOptionsCheckButtonTemplate")
-cb:SetPoint("TOPLEFT", 16, yOffset)
-_G[name .. "Text"]:SetText(label)
-cb:SetScript("OnShow", function(self) self:SetChecked(GetSetting(key)) end)
-cb:SetScript("OnClick", function(self)
-BotQuestSyncDB = BotQuestSyncDB or {}
-BotQuestSyncDB.settings = BotQuestSyncDB.settings or {}
-BotQuestSyncDB.settings[key] = self:GetChecked() and true or false
-if onToggle then onToggle() end
-end)
-return cb
+    local cb = CreateFrame("CheckButton", name, OptionsPanel, "InterfaceOptionsCheckButtonTemplate")
+    cb:SetPoint("TOPLEFT", 16, yOffset)
+    _G[name .. "Text"]:SetText(label)
+    cb:SetScript("OnShow", function(self)
+        self:SetChecked(GetSetting(key))
+    end)
+    cb:SetScript("OnClick", function(self)
+        BotQuestSyncDB = BotQuestSyncDB or {}
+        BotQuestSyncDB.settings = BotQuestSyncDB.settings or {}
+        BotQuestSyncDB.settings[key] = self:GetChecked() and true or false
+        if onToggle then onToggle() end
+    end)
+    return cb
 end
+
 CreateCheckbox("BotQuestSyncOptAutoQuery", L.OPT_AUTO_QUERY, "autoQueryOnHover", -54)
 CreateCheckbox("BotQuestSyncOptAutoShare", L.OPT_AUTO_SHARE, "autoShareOnHover", -82)
 CreateCheckbox("BotQuestSyncOptAutoScan", L.OPT_AUTO_SCAN, "autoScanOnQuestLog", -110)
 CreateCheckbox("BotQuestSyncOptHideMatched", L.OPT_HIDE_MATCHED, "hideMatchedBlock", -138, BotQuestSync_UpdateTrackerUI)
 CreateCheckbox("BotQuestSyncOptHideMissingTip", L.OPT_HIDE_MISSING_TIP, "hideMissingInTooltip", -166)
--- Ползунок кулдауна (5 - 60 сек)
+
 local CooldownSlider = CreateFrame("Slider", "BotQuestSyncCooldownSlider", OptionsPanel, "OptionsSliderTemplate")
 CooldownSlider:SetPoint("TOPLEFT", 20, -214)
 CooldownSlider:SetWidth(280)
@@ -1246,18 +1604,18 @@ CooldownSlider:SetObeyStepOnDrag(true)
 _G["BotQuestSyncCooldownSliderLow"]:SetText(string.format(L.SEC_LOW or "%d sec", 5))
 _G["BotQuestSyncCooldownSliderHigh"]:SetText(string.format(L.SEC_HIGH or "%d sec", 60))
 CooldownSlider:SetScript("OnShow", function(self)
-local val = GetSetting("queryCooldown")
-self:SetValue(val)
-_G["BotQuestSyncCooldownSliderText"]:SetText(string.format(L.OPT_COOLDOWN, val))
+    local val = GetSetting("queryCooldown")
+    self:SetValue(val)
+    _G["BotQuestSyncCooldownSliderText"]:SetText(string.format(L.OPT_COOLDOWN, val))
 end)
 CooldownSlider:SetScript("OnValueChanged", function(self, value)
-value = math.floor(value + 0.5)
-BotQuestSyncDB = BotQuestSyncDB or {}
-BotQuestSyncDB.settings = BotQuestSyncDB.settings or {}
-BotQuestSyncDB.settings.queryCooldown = value
-_G["BotQuestSyncCooldownSliderText"]:SetText(string.format(L.OPT_COOLDOWN, value))
+    value = math.floor(value + 0.5)
+    BotQuestSyncDB = BotQuestSyncDB or {}
+    BotQuestSyncDB.settings = BotQuestSyncDB.settings or {}
+    BotQuestSyncDB.settings.queryCooldown = value
+    _G["BotQuestSyncCooldownSliderText"]:SetText(string.format(L.OPT_COOLDOWN, value))
 end)
--- Ползунок задержки наведения (0.1 - 1.5 сек)
+
 local DelaySlider = CreateFrame("Slider", "BotQuestSyncDelaySlider", OptionsPanel, "OptionsSliderTemplate")
 DelaySlider:SetPoint("TOPLEFT", 20, -264)
 DelaySlider:SetWidth(280)
@@ -1267,18 +1625,18 @@ DelaySlider:SetObeyStepOnDrag(true)
 _G["BotQuestSyncDelaySliderLow"]:SetText(string.format(L.SEC_DEC_LOW or "%.1f sec", 0.1))
 _G["BotQuestSyncDelaySliderHigh"]:SetText(string.format(L.SEC_DEC_HIGH or "%.1f sec", 1.5))
 DelaySlider:SetScript("OnShow", function(self)
-local val = GetSetting("hoverDelay")
-self:SetValue(val)
-_G["BotQuestSyncDelaySliderText"]:SetText(string.format(L.OPT_DELAY, val))
+    local val = GetSetting("hoverDelay")
+    self:SetValue(val)
+    _G["BotQuestSyncDelaySliderText"]:SetText(string.format(L.OPT_DELAY, val))
 end)
 DelaySlider:SetScript("OnValueChanged", function(self, value)
-value = math.floor(value * 10 + 0.5) / 10
-BotQuestSyncDB = BotQuestSyncDB or {}
-BotQuestSyncDB.settings = BotQuestSyncDB.settings or {}
-BotQuestSyncDB.settings.hoverDelay = value
-_G["BotQuestSyncDelaySliderText"]:SetText(string.format(L.OPT_DELAY, value))
+    value = math.floor(value * 10 + 0.5) / 10
+    BotQuestSyncDB = BotQuestSyncDB or {}
+    BotQuestSyncDB.settings = BotQuestSyncDB.settings or {}
+    BotQuestSyncDB.settings.hoverDelay = value
+    _G["BotQuestSyncDelaySliderText"]:SetText(string.format(L.OPT_DELAY, value))
 end)
--- Ползунок максимального числа строк в списке (3 - 20)
+
 local MaxRowsSlider = CreateFrame("Slider", "BotQuestSyncMaxRowsSlider", OptionsPanel, "OptionsSliderTemplate")
 MaxRowsSlider:SetPoint("TOPLEFT", 20, -314)
 MaxRowsSlider:SetWidth(280)
@@ -1288,19 +1646,19 @@ MaxRowsSlider:SetObeyStepOnDrag(true)
 _G["BotQuestSyncMaxRowsSliderLow"]:SetText("3")
 _G["BotQuestSyncMaxRowsSliderHigh"]:SetText("20")
 MaxRowsSlider:SetScript("OnShow", function(self)
-local val = GetSetting("maxMismatchedRows")
-self:SetValue(val)
-_G["BotQuestSyncMaxRowsSliderText"]:SetText(string.format(L.OPT_MAX_ROWS, val))
+    local val = GetSetting("maxMismatchedRows")
+    self:SetValue(val)
+    _G["BotQuestSyncMaxRowsSliderText"]:SetText(string.format(L.OPT_MAX_ROWS, val))
 end)
 MaxRowsSlider:SetScript("OnValueChanged", function(self, value)
-value = math.floor(value + 0.5)
-BotQuestSyncDB = BotQuestSyncDB or {}
-BotQuestSyncDB.settings = BotQuestSyncDB.settings or {}
-BotQuestSyncDB.settings.maxMismatchedRows = value
-_G["BotQuestSyncMaxRowsSliderText"]:SetText(string.format(L.OPT_MAX_ROWS, value))
-BotQuestSync_UpdateTrackerUI()
+    value = math.floor(value + 0.5)
+    BotQuestSyncDB = BotQuestSyncDB or {}
+    BotQuestSyncDB.settings = BotQuestSyncDB.settings or {}
+    BotQuestSyncDB.settings.maxMismatchedRows = value
+    _G["BotQuestSyncMaxRowsSliderText"]:SetText(string.format(L.OPT_MAX_ROWS, value))
+    BotQuestSync_UpdateTrackerUI()
 end)
--- Ползунок масштаба блока (0.80 - 1.30)
+
 local ScaleSlider = CreateFrame("Slider", "BotQuestSyncScaleSlider", OptionsPanel, "OptionsSliderTemplate")
 ScaleSlider:SetPoint("TOPLEFT", 20, -364)
 ScaleSlider:SetWidth(280)
@@ -1310,62 +1668,89 @@ ScaleSlider:SetObeyStepOnDrag(true)
 _G["BotQuestSyncScaleSliderLow"]:SetText("0.80")
 _G["BotQuestSyncScaleSliderHigh"]:SetText("1.30")
 ScaleSlider:SetScript("OnShow", function(self)
-local val = GetSetting("trackerScale")
-self:SetValue(val)
-_G["BotQuestSyncScaleSliderText"]:SetText(string.format(L.OPT_SCALE, val))
+    local val = GetSetting("trackerScale")
+    self:SetValue(val)
+    _G["BotQuestSyncScaleSliderText"]:SetText(string.format(L.OPT_SCALE, val))
 end)
 ScaleSlider:SetScript("OnValueChanged", function(self, value)
-value = math.floor(value * 20 + 0.5) / 20
-BotQuestSyncDB = BotQuestSyncDB or {}
-BotQuestSyncDB.settings = BotQuestSyncDB.settings or {}
-BotQuestSyncDB.settings.trackerScale = value
-_G["BotQuestSyncScaleSliderText"]:SetText(string.format(L.OPT_SCALE, value))
-BotQuestSync_UpdateTrackerUI()
+    value = math.floor(value * 20 + 0.5) / 20
+    BotQuestSyncDB = BotQuestSyncDB or {}
+    BotQuestSyncDB.settings = BotQuestSyncDB.settings or {}
+    BotQuestSyncDB.settings.trackerScale = value
+    _G["BotQuestSyncScaleSliderText"]:SetText(string.format(L.OPT_SCALE, value))
+    BotQuestSync_UpdateTrackerUI()
 end)
--- Кнопка сброса кэша
+
 local ClearCacheBtn = CreateFrame("Button", "BotQuestSyncClearCacheBtn", OptionsPanel, "UIPanelButtonTemplate")
 ClearCacheBtn:SetSize(220, 26)
 ClearCacheBtn:SetPoint("TOPLEFT", 18, -412)
 ClearCacheBtn:SetText(L.OPT_CLEAR_CACHE or "Clear Cache")
 ClearCacheBtn:SetScript("OnClick", function()
-wipe(QuestProgressCache)
+    wipe(QuestProgressCache)
     wipe(BotFullQuestLists)
     wipe(LastQueryTime)
     wipe(LastShareTime)
     wipe(UnshareableQuests)
     wipe(MismatchedList)
+    wipe(QuestIDToLocalTitle)
+    wipe(PendingQuestDataLoads)
+
+    if BotQuestSyncDB then
+        BotQuestSyncDB.idToEn = {}
+        BotQuestSyncDB.idToLocale = {}
+        BotQuestSyncDB.verifiedEnToId = {}
+    end
+
+    DictInitialized = false
+    EnsureQuestDictionary()
     BotQuestSync_UpdateTrackerUI()
-print("|cff33ff99" .. (L.OPT_CACHE_CLEARED or "BotQuestSync: Cache cleared.") .. "|r")
+    print("|cff33ff99" .. (L.OPT_CACHE_CLEARED or "BotQuestSync: Cache cleared.") .. "|r")
 end)
+
 if Settings and Settings.RegisterCanvasLayoutCategory then
-local category = Settings.RegisterCanvasLayoutCategory(OptionsPanel, OptionsPanel.name)
-Settings.RegisterAddOnCategory(category)
+    local category = Settings.RegisterCanvasLayoutCategory(OptionsPanel, OptionsPanel.name)
+    Settings.RegisterAddOnCategory(category)
 elseif InterfaceOptions_AddCategory then
-InterfaceOptions_AddCategory(OptionsPanel)
+    InterfaceOptions_AddCategory(OptionsPanel)
 end
--- Авто-обновление при входе в мир, смене состава группы и изменении журнала заданий
+
 local LastAutoScanTime = 0
 local QuestLogDebounceTimer = nil
+local DataLoadDebounceTimer = nil
 local StartupFrame = CreateFrame("Frame")
 StartupFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 StartupFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 StartupFrame:RegisterEvent("QUEST_LOG_UPDATE")
-StartupFrame:SetScript("OnEvent", function(_, event)
-if event == "PLAYER_ENTERING_WORLD" or event == "GROUP_ROSTER_UPDATE" then
-C_Timer.After(1.5, BotQuestSync_UpdateTrackerUI)
-elseif event == "QUEST_LOG_UPDATE" then
-RebuildMismatches()
-if GetSetting("autoScanOnQuestLog") and IsInGroup() and next(BotFullQuestLists) ~= nil then
-if QuestLogDebounceTimer then
-QuestLogDebounceTimer:Cancel()
-end
-QuestLogDebounceTimer = C_Timer.NewTimer(1.5, function()
-local now = GetTime()
-if (now - LastAutoScanTime) >= 12 then
-LastAutoScanTime = now
-TriggerFullGroupScan()
-end
-end)
-end
-end
+StartupFrame:RegisterEvent("QUEST_DATA_LOAD_RESULT")
+StartupFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
+    if event == "PLAYER_ENTERING_WORLD" or event == "GROUP_ROSTER_UPDATE" then
+        C_Timer.After(1.5, BotQuestSync_UpdateTrackerUI)
+    elseif event == "QUEST_DATA_LOAD_RESULT" then
+        local loadedQuestID, success = arg1, arg2
+        if loadedQuestID then
+            PendingQuestDataLoads[loadedQuestID] = nil
+            if success and C_QuestLog and C_QuestLog.GetTitleForQuestID then
+                local title = C_QuestLog.GetTitleForQuestID(loadedQuestID)
+                if title and title ~= "" then
+                    SaveLocaleTitle(loadedQuestID, title)
+                    if DataLoadDebounceTimer then DataLoadDebounceTimer:Cancel() end
+                    DataLoadDebounceTimer = C_Timer.NewTimer(0.3, RebuildMismatches)
+                end
+            end
+        end
+    elseif event == "QUEST_LOG_UPDATE" then
+        RebuildMismatches()
+        if GetSetting("autoScanOnQuestLog") and IsInGroup() and next(BotFullQuestLists) ~= nil then
+            if QuestLogDebounceTimer then
+                QuestLogDebounceTimer:Cancel()
+            end
+            QuestLogDebounceTimer = C_Timer.NewTimer(1.5, function()
+                local now = GetTime()
+                if (now - LastAutoScanTime) >= 12 then
+                    LastAutoScanTime = now
+                    TriggerFullGroupScan()
+                end
+            end)
+        end
+    end
 end)
