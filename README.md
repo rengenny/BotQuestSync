@@ -30,7 +30,8 @@ I’d like to share a lightweight addon that I—or, to be more honest, Gemini a
  * **Smart Auto-Share & Calibrated Anti-Spam Queue:** Automatically pushes missing quests to your bots on hover with session memory for unshareable/class quests, while hiding background `q` / `quests` whispers and system sharing errors so your own bot macros (`r [Item]`, `stats`, `gear`, etc.) stay untouched. Includes **Standard**, **Adaptive** (built-in server calibration), and **Fast** queue speed modes.
 
 * **Expanded WoW Forever Databases & Self-Learning Cache:** Ships with **6,085** quest entries, **6,095** localized text entries, **3,953** map coordinate entries, **2,420** NPC entries, **1,057** class quest entries, **599** reward entries, and **217** quest item entries, combined with an account-wide localization cache.
-***Note: Not all narrative quest descriptions are publicly available; therefore, some are provided only in English.***
+
+* ***Note: Not all narrative quest descriptions are publicly available; therefore, some are provided only in English.***
 
 * **12-Language UI:** Supports automatic client matching and manual switching across English (`enUS`), Russian (`ruRU`), German (`deDE`), French (`frFR`), Spanish EU (`esES`), Spanish LA (`esMX`), Portuguese BR (`ptBR`), Korean (`koKR`), Simplified Chinese (`zhCN`), Traditional Chinese (`zhTW`), Polish (`plPL`), and Italian (`itIT`).
 
