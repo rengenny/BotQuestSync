@@ -23,8 +23,6 @@ I’d like to share a lightweight addon that I—or, to be more honest, Gemini a
 <img width="381" height="329" alt="image" src="https://github.com/user-attachments/assets/dcf868d4-be90-412e-91dd-ce50734a0881" /> <img width="377" height="329" alt="Без имени" src="https://github.com/user-attachments/assets/8d6875d4-f7ad-422a-b80e-97f087426882" />
 
 * **Localized Quest Names & Tooltips Even Without the Quest:** Automatically fetches localized quest titles, descriptions, and accurate completion states from the server for quests held only by your bots—even if your active character has already completed or doesn't have them.
-<img width="708" height="350" alt="image" src="https://github.com/user-attachments/assets/ac71db1b-49d4-41ec-a23e-fc51bc06ff9b" />
-                   ***Note: I did not change the client language, so the translation in the screenshot is only partial.***
 
  * **Smart Auto-Share & Calibrated Anti-Spam Queue:** Automatically pushes missing quests to your bots on hover with session memory for unshareable/class quests, while hiding background `q` / `quests` whispers and system sharing errors so your own bot macros (`r [Item]`, `stats`, `gear`, etc.) stay untouched. Includes **Standard**, **Adaptive** (built-in server calibration), and **Fast** queue speed modes.
 
