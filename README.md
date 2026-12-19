@@ -16,11 +16,11 @@ I’d like to share a lightweight addon that I—or, to be more honest, Gemini a
 
 * **World Map & Minimap Pins:** Displays bot-only quest objectives and turn-ins on both the World Map and Minimap with custom icons, round border/dark badge toggles, independent World Map and Minimap icon scales, minimum pin spacing, near-player fade distance on the Minimap, and per-category icon overrides.
 
-<img width="447" height="355" alt="image" src="https://github.com/user-attachments/assets/99c9f9f4-1c01-4e7c-adb0-703485ce570c" /> <img width="478" height="355" alt="image" src="https://github.com/user-attachments/assets/816ba3d5-f078-46be-a5f6-fb14f48c4a2b" />
+<img width="347" height="255" alt="image" src="https://github.com/user-attachments/assets/99c9f9f4-1c01-4e7c-adb0-703485ce570c" /> <img width="378" height="255" alt="image" src="https://github.com/user-attachments/assets/816ba3d5-f078-46be-a5f6-fb14f48c4a2b" />
 
 * **Class Quests on Map & Hidden Quests Manager:** Displays available class quests on the World Map and Minimap in **Auto** mode (matching current party classes and races) or **Manual** class selection, with `Ctrl` chain preview, right-click to mark completed/hide, active party bot polling (from highest level down), an option to hide your own class when **Questie** is enabled to avoid duplicate pins, and a dedicated **Hidden Class Quests** window with status filters (`Active`, `Manual`, `Auto`), sorting, and one-click restore.
 
-<img width="481" height="429" alt="image" src="https://github.com/user-attachments/assets/dcf868d4-be90-412e-91dd-ce50734a0881" /> <img width="477" height="429" alt="Без имени" src="https://github.com/user-attachments/assets/8d6875d4-f7ad-422a-b80e-97f087426882" />
+<img width="381" height="329" alt="image" src="https://github.com/user-attachments/assets/dcf868d4-be90-412e-91dd-ce50734a0881" /> <img width="377" height="329" alt="Без имени" src="https://github.com/user-attachments/assets/8d6875d4-f7ad-422a-b80e-97f087426882" />
 
 * **Localized Quest Names & Tooltips Even Without the Quest:** Automatically fetches localized quest titles, descriptions, and accurate completion states from the server for quests held only by your bots—even if your active character has already completed or doesn't have them.
 <img width="908" height="550" alt="image" src="https://github.com/user-attachments/assets/ac71db1b-49d4-41ec-a23e-fc51bc06ff9b" />
