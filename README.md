@@ -12,7 +12,7 @@ I’d like to share a lightweight addon that I—or, to be more honest, Gemini a
 
 * **Bot Reward Selection Window:** Lets you pre-assign or manage quest reward choices across your group with unusable items dimmed for each bot's class (**Click** to assign, **Alt+Click** to assign to all, **Shift+Click** to link, **Ctrl+Click** to preview). Supports both server modes (`AltBotRewardChoice = 0` where bots choose automatically and `AltBotRewardChoice = 1` where bots ask in chat), default reward rules (**Most expensive** by vendor sell price, **Let bot decide** via `r auto`, or **Do not select** to leave the prompt in chat), and a reward button indicator (**Yellow icon glow** or **Radial pulse waves**).
 
-<img width="773" height="550" alt="image" src="https://github.com/user-attachments/assets/dbe08ce9-fd3f-4a20-b0a6-7ac173369c42" />
+<img width="673" height="450" alt="image" src="https://github.com/user-attachments/assets/dbe08ce9-fd3f-4a20-b0a6-7ac173369c42" />
 
 * **World Map & Minimap Pins:** Displays bot-only quest objectives and turn-ins on both the World Map and Minimap with custom icons, round border/dark badge toggles, independent World Map and Minimap icon scales, minimum pin spacing, near-player fade distance on the Minimap, and per-category icon overrides.
 
